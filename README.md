@@ -1,8 +1,10 @@
-# OSCQueryRemote
+# LiveOSCQuery
 
-A Python control script (Remote Script) for Ableton Live that exposes the set over OSC with OSCQuery discovery. An OSCQuery client finds the set automatically, reads the tree as JSON, listens for changes over WebSocket (`LISTEN`), and writes via OSC/UDP.
+**Your whole Ableton Live set, on any OSCQuery controller.** No mapping, no template: tracks, clips, scenes and devices appear by themselves, and what moves in Live moves on your controller.
 
-Working name. Written from Live's object model, with nothing taken from AbletonOSC (uses different ports so both can run together).
+LiveOSCQuery is a Remote Script for Ableton Live, installed in the folder `OSCQueryRemote`. An OSCQuery client finds the set automatically, reads the tree as JSON, listens for changes over WebSocket (`LISTEN`), and writes via OSC/UDP.
+
+Written from Live's object model, with nothing taken from AbletonOSC (it uses different ports, so both can run together).
 
 ## Installation
 
