@@ -100,26 +100,51 @@ def _decibels(p, value):
     return max(DB_MIN, db) if db == db else DB_MIN
 
 
+def _edge(p, before):
+    """The lowest raw value whose dB is no longer `before`."""
+    lo, hi = float(p.min), float(p.max)
+    for _ in range(20):
+        middle = (lo + hi) / 2
+        if before(_decibels(p, middle)):
+            lo = middle
+        else:
+            hi = middle
+    return hi
+
+
+def _raw(p, db):
+    """The middle of the raw values Live displays as this dB."""
+    if db <= DB_MIN:
+        return float(p.min)
+    return (_edge(p, lambda x: x < db) + _edge(p, lambda x: x <= db)) / 2
+
+
+SCALE = (6, 0, -6, -12, -24, -48)
+
+
+def volume_scale(parent, p):
+    """Where the dB marks of a fader go, read from Live: it documents no formula. Every volume has the same curve."""
+    if _try(lambda: _decibels(p, p.max)) is None:
+        return
+    found = []
+
+    def get():
+        if not found:
+            marks = [(db, _raw(p, db)) for db in SCALE]
+            # only the marks this fader reaches
+            found.append(json.dumps([[db, round(raw, 4)] for db, raw in marks if abs(_decibels(p, raw) - db) < 0.5]))
+        return found[0]
+    parent.add(Node("volume_scale", "s", get, sources=lambda: [],
+                    description="The dB marks of a fader, as JSON: [[dB, raw volume], ...]"))
+
+
 def volume_db(parent, p, name="volume_db"):
     """The volume in dB. Live only converts from the raw value: writing searches for the value that gives the dB."""
     if _try(lambda: _decibels(p, p.max)) is None:
         return
 
-    def edge(before):
-        lo, hi = float(p.min), float(p.max)
-        for _ in range(20):
-            middle = (lo + hi) / 2
-            if before(_decibels(p, middle)):
-                lo = middle
-            else:
-                hi = middle
-        return hi
-
     def set_(db):
-        if db <= DB_MIN:
-            p.value = float(p.min)
-        else:  # the middle of the raw values Live displays as this dB
-            p.value = (edge(lambda x: x < db) + edge(lambda x: x <= db)) / 2
+        p.value = _raw(p, db)
 
     parent.add(Node(name, "f", lambda: _decibels(p, p.value), set_, (DB_MIN, _decibels(p, p.max)),
                     "-70 stands for silence", sources=lambda: [(p, "value")], unit="gain.db"))
@@ -579,6 +604,7 @@ def build(song, track_ids=None, shape=None):
     _meter(m, mm)
     param(m, "volume", mm.mixer_device.volume)
     volume_db(m, mm.mixer_device.volume)
+    volume_scale(m, mm.mixer_device.volume)
     param(m, "pan", mm.mixer_device.panning)
     for name, attr in (("cue_volume", "cue_volume"), ("crossfader", "crossfader")):
         if _has(mm.mixer_device, attr):
