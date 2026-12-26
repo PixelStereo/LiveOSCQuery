@@ -28,4 +28,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -I tests/test_all.py
+      - run: python -I tests/test_features.py
       - run: python -I tests/test_compatibility.py pxs-core-vectors/test/golden/vectors.tsv
