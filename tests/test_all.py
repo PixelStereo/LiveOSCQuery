@@ -45,7 +45,7 @@ class WS(object):
         self.rig = rig
         self.s = socket.create_connection(("127.0.0.1", rig.server.http_port))
         key = base64.b64encode(b"0123456789abcdef").decode()
-        self.s.sendall(("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % key).encode())
+        self.s.sendall(("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % key).encode())
         rig.pump(); self.s.settimeout(0.2)
         self.buf = self.s.recv(4096)
         assert b"101" in self.buf and b"Sec-WebSocket-Accept" in self.buf
@@ -222,7 +222,7 @@ class Tests(unittest.TestCase):
     def test_origin_refused(self):
         s = socket.create_connection(("127.0.0.1", self.rig.server.http_port))
         self.addCleanup(s.close)
-        s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nOrigin: http://evil.example\r\nUpgrade: websocket\r\nSec-WebSocket-Key: abc\r\n\r\n")
+        s.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://evil.example\r\nUpgrade: websocket\r\nSec-WebSocket-Key: abc\r\n\r\n")
         self.rig.pump(); s.settimeout(0.5); self.assertIn(b"403", s.recv(100))
 
     def test_osc_codec(self):

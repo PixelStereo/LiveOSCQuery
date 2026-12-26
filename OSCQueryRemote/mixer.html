@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live</title>
+<style>
+:root { color-scheme: dark; --bg:#17181a; --strip:#222427; --line:#34373b; --text:#e8e8e6; --dim:#9a9da1; --on:#f2b632; }
+* { box-sizing: border-box; }
+body { margin:0; height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--text);
+  font:14px/1.3 system-ui, sans-serif; }
+header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+button, input[type=number] { font:inherit; color:inherit; background:var(--strip); border:1px solid var(--line);
+  border-radius:4px; min-height:36px; padding:0 12px; }
+button { cursor:pointer; }
+button[aria-pressed=true] { background:var(--on); border-color:var(--on); color:#17181a; }
+:focus-visible { outline:2px solid var(--on); outline-offset:1px; }
+input[type=number] { width:88px; font-variant-numeric:tabular-nums; }
+#state { margin-left:auto; color:var(--dim); }
+main { flex:1; display:flex; gap:8px; overflow:auto; padding:16px; }
+section { flex:0 0 112px; width:112px; min-width:0; display:flex; flex-direction:column; gap:8px; min-height:min-content; padding:0 8px 8px;
+  background:var(--strip); border-top:4px solid var(--color, var(--line)); border-radius:4px; }
+h2 { margin:8px 0 0; font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.clips { display:flex; flex-direction:column; gap:2px; max-height:180px; overflow:auto; }
+.clips button { min-height:28px; padding:0 6px; text-align:left; white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis; background:var(--bg); flex:none; font-size:12px; }
+.clips button.playing { background:var(--on); color:#17181a; }
+.level { flex:1; min-height:170px; display:flex; justify-content:center; gap:12px; margin-top:auto; }
+.level input { writing-mode:vertical-lr; direction:rtl; width:28px; height:100%; accent-color:var(--on); }
+.meter { width:6px; background:var(--bg); border-radius:3px; display:flex; align-items:flex-end; overflow:hidden; }
+.meter i { width:100%; height:100%; background:#6fbf73; transform:scaleY(0); transform-origin:bottom; }
+output { text-align:center; font-variant-numeric:tabular-nums; color:var(--dim); }
+section > input { width:100%; accent-color:var(--on); }
+.row { display:flex; gap:4px; }
+.row button { flex:1; padding:0; }
+</style>
+<header>
+  <button id="play" aria-pressed="false">Play</button>
+  <button id="stop">Stop clips</button>
+  <button id="metronome" aria-pressed="false">Metronome</button>
+  <label>Tempo <input id="tempo" type="number" min="20" max="999" step="0.1"></label>
+  <span id="state" role="status">Connecting</span>
+</header>
+<main id="strips"></main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let socket, handlers = new Map(), reload;
+
+function text(s) { const b = new TextEncoder().encode(s), out = new Uint8Array((b.length + 4) & ~3); out.set(b); return out; }
+function packet(address, type, value) {
+  const parts = [text(address), text("," + (type === "T" ? (value ? "T" : "F") : type))];
+  if (type === "f" || type === "i") {
+    const v = new DataView(new ArrayBuffer(4));
+    type === "f" ? v.setFloat32(0, value) : v.setInt32(0, value);
+    parts.push(new Uint8Array(v.buffer));
+  }
+  return new Blob(parts);
+}
+function send(address, type, value) { if (socket && socket.readyState === 1) socket.send(packet(address, type, value)); }
+function receive(buffer) {
+  const bytes = new Uint8Array(buffer), view = new DataView(buffer);
+  let i = 0;
+  const string = () => { const end = bytes.indexOf(0, i), s = new TextDecoder().decode(bytes.subarray(i, end)); i = (end + 4) & ~3; return s; };
+  const address = string(), type = string()[1];
+  const value = type === "f" ? view.getFloat32(i) : type === "i" ? view.getInt32(i) : type === "T" ? true
+    : type === "F" ? false : type === "s" ? string() : type === "r" ? view.getUint32(i) : null;
+  for (const h of handlers.get(address) || []) h(value);
+}
+function follow(node, handler) {
+  if (!node) return;
+  if (!handlers.has(node.FULL_PATH)) {
+    handlers.set(node.FULL_PATH, []);
+    socket.send(JSON.stringify({ COMMAND: "LISTEN", DATA: node.FULL_PATH }));
+  }
+  handlers.get(node.FULL_PATH).push(handler);
+  let v = node.VALUE && node.VALUE[0];
+  if (v !== undefined) handler(node.TYPE === "r" ? parseInt(v.slice(1), 16) : v);
+}
+function element(parent, tag, props) { const e = Object.assign(document.createElement(tag), props); parent.append(e); return e; }
+function toggle(button, node) {
+  if (!node) { button.disabled = true; return; }
+  button.onclick = () => send(node.FULL_PATH, "T", button.getAttribute("aria-pressed") !== "true");
+  follow(node, v => button.setAttribute("aria-pressed", v));
+}
+function slider(input, node) {
+  Object.assign(input, { type: "range", min: node.RANGE[0].MIN, max: node.RANGE[0].MAX, step: 0.001 });
+  let held = false;
+  input.onpointerdown = () => { held = true; };
+  input.onpointerup = input.onpointercancel = () => { held = false; };
+  input.oninput = () => send(node.FULL_PATH, "f", +input.value);
+  follow(node, v => { if (!held) input.value = v; });
+}
+function strip(track, fallback) {
+  const n = track.CONTENTS, box = element($("strips"), "section"), title = element(box, "h2");
+  const named = v => { title.textContent = title.title = v || fallback; box.setAttribute("aria-label", v || fallback); };
+  named(fallback); follow(n.name, named);
+  follow(n.color, v => box.style.setProperty("--color", "#" + (v >>> 8).toString(16).padStart(6, "0")));
+  if (n.clips) {
+    const list = element(box, "div", { className: "clips" });
+    for (const slot of Object.values(n.clips.CONTENTS)) {
+      const c = slot.CONTENTS, b = element(list, "button");
+      let has = false, name = "";
+      const show = () => { b.textContent = has ? name || "Clip" : "Empty"; b.style.opacity = has ? 1 : .45; };
+      b.onclick = () => send(c.fire.FULL_PATH, "N");
+      follow(c.has_clip, v => { has = v; show(); });
+      follow(c.name, v => { name = v; show(); });
+      follow(c.playing, v => b.classList.toggle("playing", v));
+    }
+  }
+  const level = element(box, "div", { className: "level" }), fader = element(level, "input");
+  fader.setAttribute("aria-label", "Volume"); slider(fader, n.volume);
+  const bar = element(element(level, "div", { className: "meter" }), "i");
+  follow(n.output_meter, v => { bar.style.transform = `scaleY(${v})`; });
+  const db = element(box, "output");
+  follow(n.volume_db || n.volume, v => { db.textContent = n.volume_db ? (v <= -70 ? "-inf" : v.toFixed(1)) + " dB" : v.toFixed(2); });
+  const pan = element(box, "input"); pan.setAttribute("aria-label", "Pan"); slider(pan, n.pan);
+  if (n.mute) {
+    const row = element(box, "div", { className: "row" });
+    for (const [label, key] of [["Mute", "mute"], ["Solo", "solo"], ["Arm", "arm"]]) {
+      if (key === "arm" && !n.arm) continue;
+      const b = element(row, "button", { textContent: label[0], title: label }); b.setAttribute("aria-label", label); toggle(b, n[key]);
+    }
+  }
+}
+async function build() {
+  const paths = ["/transport", "/tracks", "/returns", "/master"];
+  const [transport, tracks, returns, master] = await Promise.all(paths.map(p => fetch(p).then(r => r.json())));
+  for (const path of handlers.keys()) socket.send(JSON.stringify({ COMMAND: "IGNORE", DATA: path }));
+  handlers = new Map(); $("strips").replaceChildren();
+  const t = transport.CONTENTS;
+  toggle($("play"), t.play); toggle($("metronome"), t.metronome);
+  $("stop").onclick = () => send(t.stop_all_clips.FULL_PATH, "N");
+  $("tempo").onchange = () => send(t.tempo.FULL_PATH, "f", +$("tempo").value);
+  follow(t.tempo, v => { if (document.activeElement !== $("tempo")) $("tempo").value = +v.toFixed(2); });
+  for (const [name, x] of Object.entries(tracks.CONTENTS)) strip(x, "Track " + (+name + 1));
+  for (const [name, x] of Object.entries(returns.CONTENTS)) strip(x, "Return " + (+name + 1));
+  strip(master, "Main");
+  $("state").textContent = "Connected";
+}
+const start = () => build().catch(() => { $("state").textContent = "Live did not answer"; socket.close(); });
+function connect() {
+  socket = new WebSocket(`ws://${location.host}/`);
+  socket.binaryType = "arraybuffer";
+  handlers = new Map();
+  socket.onopen = start;
+  socket.onmessage = e => {
+    if (typeof e.data !== "string") return receive(e.data);
+    if (/^\/(tracks|returns)(\/|$)/.test(JSON.parse(e.data).DATA)) { clearTimeout(reload); reload = setTimeout(start, 200); }
+  };
+  socket.onclose = () => { $("state").textContent = "Disconnected, trying again"; setTimeout(connect, 2000); };
+}
+connect();
+</script>
+</html>
