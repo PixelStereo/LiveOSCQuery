@@ -13,7 +13,7 @@ Copy the `OSCQueryRemote/` folder into `~/Music/Ableton/User Library/Remote Scri
 - **OSCQuery HTTP + WebSocket:** TCP 9101 (the OS picks another if busy; `HOST_INFO` reports it)
 - **Incoming OSC:** UDP 9100
 - **Bonjour announcement** (`_oscjson._tcp`) via `dns-sd` (macOS, Windows with Bonjour) or `avahi-publish-service` (Linux). Without them, a small responder built into the script answers instead. If discovery fails, enter the address manually.
-- **Mixer page:** open `http://<computer>:9101/?UI` in a browser, on a phone too (by IP address or `.local` name).
+- **Mixer page** (double-click a fader for 0 dB): open `http://<computer>:9101/?UI` in a browser, on a phone too (by IP address or `.local` name).
 
 There is nothing else to install: the script only uses Python's standard library.
 
@@ -39,7 +39,7 @@ Optional. Write `OSCQueryRemote.json` in `Remote Scripts/`, **beside** the `OSCQ
 | `/set/` | create, duplicate and delete tracks, returns and scenes |
 | `/tracks/N/` | name, color, volume, `volume_db`, pan, mute, solo, arm, monitoring, crossfade_assign, meters, stop, select, `sends/K`, `sends_db/K`, `routing/`, `devices/M/`, `clips/S/`, `arrangement/A/` |
 | `/tracks_by_id/ID/` | Same controls as `/tracks/N/`, addressed by a track ID |
-| `/returns/N/`, `/master/` | The same mixer and devices; cue_volume and crossfader on the master |
+| `/returns/N/`, `/master/` | The same mixer and devices; cue_volume, crossfader and `volume_scale` (the raw volumes of a few dB marks, to draw a fader) on the master |
 | `/scenes/S/` | name, color, tempo, signature, fire, select |
 | `/cues/N/` | name, time, jump |
 | `/view/` | selected_track, selected_return, selected_scene, follow_song, draw_mode, select_device, `selected_device/` |

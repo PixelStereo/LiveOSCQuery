@@ -274,6 +274,12 @@ class Content(Base):
         self.rig.udp(path, -200.0)
         self.assertEqual((volume.value, self.rig.value(path)), (0.0, -70.0))
 
+    def test_volume_scale(self):
+        scale = dict(json.loads(self.rig.value("/master/volume_scale")))
+        self.assertEqual(list(scale), [6, 0, -6, -12, -24])  # the mock stops at -34 dB, then silence
+        self.assertAlmostEqual(scale[0], 0.85, 3)
+        self.assertAlmostEqual(scale[-12], 0.55, 3)
+
     def test_device_and_rack(self):
         rig, track = self.rig, self.rig.song.tracks[0]
         track.devices = [fake.Rack("Rack")]

@@ -25,7 +25,21 @@ h2 { margin:8px 0 0; font-size:14px; font-weight:600; white-space:nowrap; overfl
   text-overflow:ellipsis; background:var(--bg); flex:none; font-size:12px; }
 .clips button.playing { background:var(--on); color:#17181a; }
 .level { flex:1; min-height:170px; display:flex; justify-content:center; gap:12px; margin-top:auto; }
-.level input { writing-mode:vertical-lr; direction:rtl; width:28px; height:100%; accent-color:var(--on); }
+.level { --cap:16px; gap:6px; }
+.fader { position:relative; width:58px; }
+/* the cap has a known height, so that the marks line up with its middle in every browser */
+.fader input { -webkit-appearance:none; appearance:none; writing-mode:vertical-lr; direction:rtl; position:absolute; inset:0 auto 0 0;
+  width:28px; height:100%; margin:0; touch-action:manipulation;
+  background:linear-gradient(var(--line), var(--line)) center / 4px 100% no-repeat; }
+.fader input::-webkit-slider-thumb { -webkit-appearance:none; width:26px; height:var(--cap); border:0; border-radius:3px;
+  background:linear-gradient(#17181a, #17181a) center / 100% 2px no-repeat var(--on); }
+.fader input::-moz-range-thumb { width:26px; height:var(--cap); border:0; border-radius:3px;
+  background:linear-gradient(#17181a, #17181a) center / 100% 2px no-repeat var(--on); }
+.mark { position:absolute; left:30px; bottom:calc(var(--cap) / 2 + (100% - var(--cap)) * var(--at)); transform:translateY(50%);
+  display:flex; align-items:center; gap:6px; font-size:11px; line-height:1; color:var(--dim); pointer-events:none;
+  font-variant-numeric:tabular-nums; }
+.mark::before { content:""; width:5px; height:1px; background:currentColor; }
+.mark.zero { color:var(--text); }
 .meter { width:6px; background:var(--bg); border-radius:3px; display:flex; align-items:flex-end; overflow:hidden; }
 .meter i { width:100%; height:100%; background:#6fbf73; transform:scaleY(0); transform-origin:bottom; }
 output { text-align:center; font-variant-numeric:tabular-nums; color:var(--dim); }
@@ -44,7 +58,7 @@ section > input { width:100%; accent-color:var(--on); }
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let socket, handlers = new Map(), reload;
+let socket, handlers = new Map(), reload, scale = [];
 
 function text(s) { const b = new TextEncoder().encode(s), out = new Uint8Array((b.length + 4) & ~3); out.set(b); return out; }
 function packet(address, type, value) {
@@ -107,8 +121,17 @@ function strip(track, fallback) {
       follow(c.playing, v => b.classList.toggle("playing", v));
     }
   }
-  const level = element(box, "div", { className: "level" }), fader = element(level, "input");
+  const level = element(box, "div", { className: "level" }), rail = element(level, "div", { className: "fader" }), fader = element(rail, "input");
   fader.setAttribute("aria-label", "Volume"); slider(fader, n.volume);
+  const { MIN, MAX } = n.volume.RANGE[0];
+  for (const [db, raw] of scale) {
+    const mark = element(rail, "span", { className: db ? "mark" : "mark zero", textContent: db > 0 ? "+" + db : db });
+    mark.style.setProperty("--at", (raw - MIN) / (MAX - MIN));
+    if (db === 0) {
+      fader.title = "Double-click: 0 dB";
+      fader.ondblclick = () => { fader.value = raw; send(n.volume.FULL_PATH, "f", raw); };
+    }
+  }
   const bar = element(element(level, "div", { className: "meter" }), "i");
   follow(n.output_meter, v => { bar.style.transform = `scaleY(${v})`; });
   const db = element(box, "output");
@@ -127,7 +150,8 @@ async function build() {
   const [transport, tracks, returns, master] = await Promise.all(paths.map(p => fetch(p).then(r => r.json())));
   for (const path of handlers.keys()) socket.send(JSON.stringify({ COMMAND: "IGNORE", DATA: path }));
   handlers = new Map(); $("strips").replaceChildren();
-  const t = transport.CONTENTS;
+  const t = transport.CONTENTS, marks = master.CONTENTS.volume_scale;
+  scale = marks ? JSON.parse(marks.VALUE[0]) : [];
   toggle($("play"), t.play); toggle($("metronome"), t.metronome);
   $("stop").onclick = () => send(t.stop_all_clips.FULL_PATH, "N");
   $("tempo").onchange = () => send(t.tempo.FULL_PATH, "f", +$("tempo").value);
