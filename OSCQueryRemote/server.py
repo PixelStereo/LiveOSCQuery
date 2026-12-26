@@ -16,7 +16,7 @@ from collections import deque
 from urllib.parse import unquote
 
 from . import osc
-from .security import Guard
+from .security import Access, Guard
 from .tree import attribute, json_pieces, merge
 from .watch import Ring, Watch
 
@@ -144,13 +144,14 @@ def _leaves(node):
 
 class Server(object):
     def __init__(self, tree, name, osc_port=9100, http_port=9101, log=None, local=False, allowed_origins=(),
-                 echo=True, page=None):
+                 echo=True, page=None, password="", trusted=()):
         self.tree = tree
         self.name = name
         self.log = log or (lambda m: None)
         self.echo = echo
         self.page = page  # the HTML served to a browser at /?UI
         self.guard = Guard(allowed_origins)
+        self.access = Access(password, trusted)
         host = "127.0.0.1" if local else "0.0.0.0"
         self.udp = _bind(socket.SOCK_DGRAM, host, osc_port)
         self.http = _bind(socket.SOCK_STREAM, host, http_port)
@@ -361,9 +362,17 @@ class Server(object):
                 return
             except OSError:  # Windows reports here that a subscriber is gone
                 continue
-            self._dispatch_osc(data, udp=addr)
+            if self._may_send(addr[0]):
+                self._dispatch_osc(data, udp=addr)
             if time.monotonic() >= deadline:
                 return
+
+    def _may_send(self, ip):
+        """OSC over UDP has no room for a password: with one, a computer may send while it has a WebSocket open."""
+        if self.access.exempt(ip) or any(c.ws and c.addr[0] == ip for c in self.conns):
+            return True
+        self._log_refusal("OSC from %s refused: it needs the password or a place in trusted_addresses" % ip)
+        return False
 
     def _dispatch_osc(self, data, udp=None, conn=None):
         for address, args in osc.decode(data):
@@ -474,7 +483,7 @@ class Server(object):
 
     def _respond(self, c, status, body=b"", ctype="application/json", extra="", head_only=False):
         reasons = {200: "OK", 204: "No Content", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
-                   405: "Method Not Allowed"}
+                   401: "Unauthorized", 405: "Method Not Allowed", 429: "Too Many Requests"}
         head = ("HTTP/1.1 %d %s\r\nContent-Type: %s; charset=utf-8\r\nContent-Length: %d\r\n%s"
                 "Connection: close\r\n%s\r\n") % (status, reasons.get(status, ""), ctype, len(body),
                                                   getattr(c, "cors", ""), extra)
@@ -504,10 +513,16 @@ class Server(object):
         c.cors = "Vary: Origin\r\n"
         if headers.get("origin"):
             c.cors += ("Access-Control-Allow-Origin: %s\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
-                       % headers["origin"])
+                       "Access-Control-Allow-Headers: Authorization\r\n" % headers["origin"])
         method, target = parts[0].upper(), parts[1]
         if method == "OPTIONS":
             return self._respond(c, 204)
+        status = self.access.check(c.addr[0], headers, self.http_port)
+        if status != 200:
+            return self._respond(c, status, extra='WWW-Authenticate: Basic realm="Live", charset="UTF-8"\r\n'
+                                 if status == 401 else "Retry-After: 60\r\n")
+        if not self.access.exempt(c.addr[0]):
+            c.cors += "Set-Cookie: %s; Path=/; HttpOnly; SameSite=Strict\r\n" % self.access.cookie(self.http_port)
         if method not in ("GET", "HEAD"):
             return self._respond(c, 405)
         if headers.get("upgrade", "").lower() == "websocket":
@@ -530,12 +545,15 @@ class Server(object):
 
     def _refuse(self, headers):
         what = "Host %s, Origin %s" % (headers.get("host"), headers.get("origin"))
+        self._log_refusal("web page refused (%s): see allowed_origins in the README" % what[:200])
+
+    def _log_refusal(self, what):
         now = time.monotonic()
         if len(self._refused) > 100:
             self._refused.clear()
         if now - self._refused.get(what, -60.0) >= 60.0:
             self._refused[what] = now
-            self.log("web page refused (%s): see allowed_origins in the README" % what[:200])
+            self.log(what)
 
     def _json(self, c, obj, head_only=False):
         self._respond(c, 200, json.dumps(obj, separators=(",", ":")).encode("utf-8"), head_only=head_only)

@@ -19,13 +19,15 @@ There is nothing else to install: the script only uses Python's standard library
 
 ## Settings
 
-Optional. Write `OSCQueryRemote.json` in `Remote Scripts/`, **beside** the `OSCQueryRemote` folder, and restart the script. Every key may be left out; a faulty one is reported in `Log.txt` and keeps its default.
+Optional. Write `OSCQueryRemote.json` in `Remote Scripts/`, **beside** the `OSCQueryRemote` folder, and restart the script. Every key may be left out; a faulty one is reported in `Log.txt` and keeps its default. If the file, `network` or `password` cannot be read, only this computer has access.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | `"Live <computer>"` | Announced name |
 | `osc_port`, `http_port` | `9100`, `9101` | 1024 to 65535 |
 | `network` | `"all"` | `"local"`: this computer only, not announced |
+| `password` | `""` | Asked to the other computers (see Security) |
+| `trusted_addresses` | `[]` | IPv4 addresses that do not need the password, e.g. `"192.168.1.20"` |
 | `allowed_origins` | `[]` | Web pages of other machines that may connect, e.g. `"http://studio.lan:8080"` |
 | `echo` | `true` | `false`: a WebSocket client does not get its own writes back |
 | `object_model` | `true` | Serves `/lom` |
@@ -80,7 +82,10 @@ Types: `f` float, `i` integer, `T` boolean, `s` string, `r` RGBA color, `N` mome
 ## Security
 
 - **Web pages:** On HTTP and WebSocket, a request is answered if its `Origin` is absent (a native client), this computer, or in `allowed_origins`; and if its `Host` is an IP address, a name of this computer, or the host of an allowed origin. Anything else gets a 403, with a line in `Log.txt`. A client that reaches Live by another DNS name needs `"http://<that name>"` in `allowed_origins`.
-- **No authentication:** Any program on the network can control the set, and delete tracks. Use a trusted network, or `"network": "local"`.
+- **Without a password**, any program on the network can control the set, and delete tracks. Set one, use a trusted network, or `"network": "local"`.
+- **With a password**, this computer and `trusted_addresses` connect as before. Others must send it as HTTP Basic, with any user name: a browser asks for it. Ten wrong ones block an address for a minute.
+- **OSC over UDP cannot carry a password.** It is accepted from this computer, from `trusted_addresses`, and from a computer that has a WebSocket open with the password. An OSCQuery client that does not know about passwords needs its address in `trusted_addresses`.
+- **Limits:** nothing is encrypted, and a UDP sender can forge its address. The password keeps people out on a shared network, not someone who listens to it.
 
 ## Tests
 

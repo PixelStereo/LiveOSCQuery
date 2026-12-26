@@ -1,5 +1,6 @@
 """Security, live following, structure, clips, object model, settings and discovery, against an observable mock Live."""
 import ast
+import base64
 import gzip
 import json
 import os
@@ -110,6 +111,69 @@ class Security(Base):
         self.assertTrue(guard.origin_ok("http://192.168.1.20:9101", "192.168.1.20"))
         self.assertFalse(guard.origin_ok("http://192.168.1.21:9101", "192.168.1.20"))
         self.assertEqual(self.rig.raw("/?UI")[2], b"<html>")
+
+
+class Password(Base):
+    options = {"password": "s\u00e9same", "page": b"<html>"}
+    AUTH = "Authorization: Basic %s\r\n"
+
+    def setUp(self):
+        Base.setUp(self)
+        self.ours = self.rig.server.access._is_ours
+        self.rig.server.access._is_ours = lambda ip: False  # as seen from another computer
+
+    @staticmethod
+    def auth(password, user="x"):
+        return Password.AUTH % base64.b64encode((user + ":" + password).encode("utf-8")).decode()
+
+    def test_http_and_websocket(self):
+        rig = self.rig
+        for path in ("/", "/?UI", "/?HOST_INFO", "/transport/tempo"):
+            for more in ("", UPGRADE, self.auth("wrong"), "Cookie: oscquery_%d=\r\n" % rig.server.http_port):
+                status, head, body = rig.raw(path, more=more, pumps=4)
+                self.assertEqual((status, body), (401, b""))
+                self.assertNotIn("Set-Cookie", head)
+                rig.server.access._failures.clear()
+        self.assertIn("WWW-Authenticate: Basic", head)
+        status, head, body = rig.raw("/?UI", more=self.auth("s\u00e9same"))
+        self.assertEqual((status, body), (200, b"<html>"))
+        cookie = head.split("Set-Cookie: ")[1].split(";")[0]
+        self.assertIn("HttpOnly; SameSite=Strict", head)
+        self.assertEqual(rig.raw(more="Cookie: a=b; %s\r\n%s" % (cookie, UPGRADE))[0], 101)
+        self.assertEqual(rig.raw(more=self.auth("s\u00e9same") + UPGRADE)[0], 101)
+        # the password does not open the door to other sites
+        self.assertEqual(rig.raw(more="Origin: https://evil.example\r\nCookie: %s\r\n" % cookie)[0], 403)
+
+    def test_guessing_is_slowed(self):
+        for _ in range(10):
+            self.assertEqual(self.rig.raw("/?HOST_INFO", more=self.auth("no"), pumps=3)[0], 401)
+        self.assertEqual(self.rig.raw("/?HOST_INFO", more=self.auth("s\u00e9same"), pumps=3)[0], 429)
+        self.rig.server.access._failures["127.0.0.1"][1] -= 61
+        self.assertEqual(self.rig.raw("/?HOST_INFO", more=self.auth("s\u00e9same"), pumps=3)[0], 200)
+
+    def test_udp(self):
+        rig = self.rig
+        rig.udp("/transport/tempo", 99.0)
+        rig.udp("/subscribe", "/transport/tempo")
+        self.assertEqual((rig.song.tempo, rig.server.subscribers), (120.0, {}))
+        self.assertIn("trusted_addresses", rig.logs[-1])
+        s = socket.create_connection(("127.0.0.1", rig.server.http_port))
+        s.sendall(("GET / HTTP/1.1\r\nHost: localhost\r\n%s%s\r\n" % (self.auth("s\u00e9same"), UPGRADE)).encode())
+        rig.pump()
+        rig.udp("/transport/tempo", 99.0)
+        self.assertEqual(rig.song.tempo, 99.0)
+        s.close()
+        rig.pump()
+        rig.udp("/transport/tempo", 98.0)
+        self.assertEqual(rig.song.tempo, 99.0)
+        rig.server.access.trusted.add("127.0.0.1")
+        rig.udp("/transport/tempo", 97.0)
+        self.assertEqual((rig.song.tempo, rig.raw()[0]), (97.0, 200))
+
+    def test_this_computer_is_exempt(self):
+        self.rig.server.access._is_ours = self.ours
+        self.assertEqual(self.rig.raw()[0], 200)
+        self.assertFalse(self.rig.server.access.exempt("192.0.2.7"))
 
 
 class Following(Base):
@@ -506,7 +570,12 @@ class Settings(unittest.TestCase):
         s, logs = self.load('{"name":"Stage","osc_port":80,"network":"local","echo":0,"nope":1,"http_port":true}')
         self.assertEqual((s["name"], s["osc_port"], s["http_port"], s["network"], s["echo"]), ("Stage", 9100, 9101, "local", True))
         self.assertEqual(len(logs), 4)
-        self.assertEqual(len(self.load("{")[1]), 1)
+        # when what limits access cannot be read, nothing is open to the network
+        for text in ("{", '{"password":1234}', '{"network":"Local"}', '{"password":["secret"],"network":"all"}'):
+            s, logs = self.load(text)
+            self.assertEqual((s["network"], len(logs)), ("local", 1), text)
+            self.assertNotIn("secret", logs[0])
+        self.assertEqual(self.load('{"trusted_addresses":["studio"]}')[0]["trusted_addresses"], [])
         self.assertEqual(len(self.load('{"allowed_origins":["studio.example"]}')[1]), 1)
 
 
