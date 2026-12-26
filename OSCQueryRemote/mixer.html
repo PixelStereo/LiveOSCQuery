@@ -23,6 +23,11 @@ h2 { margin:8px 0 0; font-size:14px; font-weight:600; white-space:nowrap; overfl
 .clips { display:flex; flex-direction:column; gap:2px; max-height:180px; overflow:auto; }
 .clips button { min-height:28px; padding:0 6px; text-align:left; white-space:nowrap; overflow:hidden;
   text-overflow:ellipsis; background:var(--bg); flex:none; font-size:12px; }
+.sends { display:grid; gap:4px; max-height:112px; overflow:auto; }
+.sends label { display:grid; font-size:11px; color:var(--dim); }
+.sends span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.sends input { width:100%; margin:0; accent-color:var(--on); }
+@media (min-width:600px) { .main { position:sticky; right:-16px; box-shadow:0 0 0 8px var(--bg); } }
 .clips button.playing { background:var(--on); color:#17181a; }
 .level { flex:1; min-height:170px; display:flex; justify-content:center; gap:12px; margin-top:auto; }
 .level { --cap:16px; gap:6px; }
@@ -58,7 +63,7 @@ section > input { width:100%; accent-color:var(--on); }
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let socket, handlers = new Map(), reload, scale = [];
+let socket, handlers = new Map(), reload, scale = [], sends = [];
 
 function text(s) { const b = new TextEncoder().encode(s), out = new Uint8Array((b.length + 4) & ~3); out.set(b); return out; }
 function packet(address, type, value) {
@@ -104,13 +109,20 @@ function slider(input, node) {
   input.oninput = () => send(node.FULL_PATH, "f", +input.value);
   follow(node, v => { if (!held) input.value = v; });
 }
-function strip(track, fallback) {
+const lists = () => document.querySelectorAll(".clips");
+// the rows of all the strips are the scenes: they scroll together
+function rows(box) {
+  const list = element(box, "div", { className: "clips" });
+  list.onscroll = () => { for (const l of lists()) if (l.scrollTop !== list.scrollTop) l.scrollTop = list.scrollTop; };
+  return list;
+}
+function strip(track, fallback, scenes) {
   const n = track.CONTENTS, box = element($("strips"), "section"), title = element(box, "h2");
   const named = v => { title.textContent = title.title = v || fallback; box.setAttribute("aria-label", v || fallback); };
   named(fallback); follow(n.name, named);
   follow(n.color, v => box.style.setProperty("--color", "#" + (v >>> 8).toString(16).padStart(6, "0")));
   if (n.clips) {
-    const list = element(box, "div", { className: "clips" });
+    const list = rows(box);
     for (const slot of Object.values(n.clips.CONTENTS)) {
       const c = slot.CONTENTS, b = element(list, "button");
       let has = false, name = "";
@@ -119,6 +131,26 @@ function strip(track, fallback) {
       follow(c.has_clip, v => { has = v; show(); });
       follow(c.name, v => { name = v; show(); });
       follow(c.playing, v => b.classList.toggle("playing", v));
+    }
+  }
+  if (scenes) {
+    box.classList.add("main");
+    const list = rows(box);
+    Object.values(scenes.CONTENTS).forEach((s, i) => {
+      const b = element(list, "button");
+      b.onclick = () => send(s.CONTENTS.fire.FULL_PATH, "N");
+      follow(s.CONTENTS.name, v => { b.textContent = v || "Scene " + (i + 1); b.title = "Launch " + b.textContent; });
+    });
+  }
+  const amounts = n.sends ? Object.entries(n.sends.CONTENTS) : [];
+  if (amounts.length) {
+    const area = element(box, "div", { className: "sends" });
+    for (const [i, node] of amounts) {
+      const label = element(area, "label"), title = element(label, "span"), input = element(label, "input");
+      title.textContent = "Send " + (+i + 1);
+      slider(input, node);
+      follow(sends[i], v => { title.textContent = title.title = v || "Send " + (+i + 1); });
+      follow(n.sends_db && n.sends_db.CONTENTS[i], v => { input.title = (v <= -70 ? "-inf" : v.toFixed(1)) + " dB"; });
     }
   }
   const level = element(box, "div", { className: "level" }), rail = element(level, "div", { className: "fader" }), fader = element(rail, "input");
@@ -146,30 +178,38 @@ function strip(track, fallback) {
   }
 }
 async function build() {
-  const paths = ["/transport", "/tracks", "/returns", "/master"];
-  const [transport, tracks, returns, master] = await Promise.all(paths.map(p => fetch(p).then(r => r.json())));
+  const paths = ["/transport", "/tracks", "/returns", "/master", "/scenes"];
+  const [transport, tracks, returns, master, scenes] = await Promise.all(paths.map(p => fetch(p).then(r => r.json())));
   for (const path of handlers.keys()) socket.send(JSON.stringify({ COMMAND: "IGNORE", DATA: path }));
   handlers = new Map(); $("strips").replaceChildren();
   const t = transport.CONTENTS, marks = master.CONTENTS.volume_scale;
   scale = marks ? JSON.parse(marks.VALUE[0]) : [];
+  sends = Object.values(returns.CONTENTS).map(r => r.CONTENTS.name);
   toggle($("play"), t.play); toggle($("metronome"), t.metronome);
   $("stop").onclick = () => send(t.stop_all_clips.FULL_PATH, "N");
   $("tempo").onchange = () => send(t.tempo.FULL_PATH, "f", +$("tempo").value);
   follow(t.tempo, v => { if (document.activeElement !== $("tempo")) $("tempo").value = +v.toFixed(2); });
   for (const [name, x] of Object.entries(tracks.CONTENTS)) strip(x, "Track " + (+name + 1));
   for (const [name, x] of Object.entries(returns.CONTENTS)) strip(x, "Return " + (+name + 1));
-  strip(master, "Main");
+  strip(master, "Main", scenes);
   $("state").textContent = "Connected";
 }
 const start = () => build().catch(() => { $("state").textContent = "Live did not answer"; socket.close(); });
-function connect() {
+async function connect() {
+  // asks for the password if there is one: a WebSocket cannot
+  const answer = await fetch("/?HOST_INFO").catch(() => null);
+  if (!answer || !answer.ok) {
+    $("state").textContent = !answer ? "Disconnected, trying again" : answer.status === 429 ? "Too many wrong passwords, wait a minute" : "Password needed, reload the page";
+    if (!answer || answer.status === 429) setTimeout(connect, answer ? 60000 : 2000);
+    return;
+  }
   socket = new WebSocket(`ws://${location.host}/`);
   socket.binaryType = "arraybuffer";
   handlers = new Map();
   socket.onopen = start;
   socket.onmessage = e => {
     if (typeof e.data !== "string") return receive(e.data);
-    if (/^\/(tracks|returns)(\/|$)/.test(JSON.parse(e.data).DATA)) { clearTimeout(reload); reload = setTimeout(start, 200); }
+    if (/^\/(tracks|returns|scenes)(\/|$)/.test(JSON.parse(e.data).DATA)) { clearTimeout(reload); reload = setTimeout(start, 200); }
   };
   socket.onclose = () => { $("state").textContent = "Disconnected, trying again"; setTimeout(connect, 2000); };
 }

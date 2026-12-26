@@ -43,7 +43,8 @@ if ControlSurface is not None:
                     self._model = self._object_model() if s["object_model"] else None
                     self._server = Server(Tree(), s["name"], s["osc_port"], s["http_port"], self.log_message,
                                           local=s["network"] == "local", allowed_origins=s["allowed_origins"],
-                                          echo=s["echo"], page=self._page())
+                                          echo=s["echo"], page=self._page(),
+                                          password=s["password"], trusted=s["trusted_addresses"])
                     self._rebuild()
                     if s["network"] != "local":
                         self._advertiser = Advertiser(s["name"], self._server.http_port, self.log_message)
